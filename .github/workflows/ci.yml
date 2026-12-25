@@ -71,16 +71,27 @@ jobs:
             exit 1
           fi
           "$py" --version
-          "$py" -m unittest discover -s tests
-          "$py" -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet .
-          "$RUNNER_TEMP/venv/bin/spillway" --version
-          site=$("$RUNNER_TEMP/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
-          test ! -e "$site/adapters"
-          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
-            | (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/spillway" mcp --mode enforce --log-dir "$RUNNER_TEMP/spw" -- \
-                 "$RUNNER_TEMP/venv/bin/python" "$GITHUB_WORKSPACE/tests/adapters/fake_mcp_server.py") \
-            | grep -q spillway_read_artifact
+          # pip may write build metadata. Keep it outside the test checkout.
+          source_dir=$(mktemp -d "$RUNNER_TEMP/package.XXXXXXXX")
+          git archive HEAD | tar -x -C "$source_dir"
+          "$py" -m unittest discover -s tests &
+          tests=$!
+          (
+            "$py" -m venv "$RUNNER_TEMP/venv"
+            "$RUNNER_TEMP/venv/bin/pip" install --quiet "$source_dir"
+            "$RUNNER_TEMP/venv/bin/spillway" --version
+            site=$("$RUNNER_TEMP/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+            test ! -e "$site/adapters"
+            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+              | (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/spillway" mcp --mode enforce --log-dir "$RUNNER_TEMP/spw" -- \
+                   "$RUNNER_TEMP/venv/bin/python" "$GITHUB_WORKSPACE/tests/adapters/fake_mcp_server.py") \
+              | grep -q spillway_read_artifact
+          ) &
+          package=$!
+          status=0
+          wait "$tests" || { echo "::error::Unit tests failed"; status=1; }
+          wait "$package" || { echo "::error::Package smoke test failed"; status=1; }
+          exit "$status"
 
   gitleaks:
     name: gitleaks
